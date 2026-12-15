@@ -13,19 +13,18 @@ class Handler(SimpleHTTPRequestHandler):
    j=json.loads(self.rfile.read(n)); image=j['image']
    if not isinstance(image,str) or not image.startswith(('data:image/jpeg;base64,','data:image/png;base64,','data:image/webp;base64,','data:image/gif;base64,')):return self.send_error(400,'Use JPG, PNG or WebP')
    base64.b64decode(image.split(',',1)[1],validate=True)
-   key=os.environ.get('OPENAI_API_KEY')
-   if not key:return self.send_error(503,'OPENAI_API_KEY missing')
    mode=j.get('mode','sketch')
    if mode not in ('sketch','Kennzeichen','Hausnummer','Laternenmast','Fahrzeug'):return self.send_error(400)
-   payload={'model':os.getenv('OPENAI_VISION_MODEL','gpt-4.1-mini'),'input':[{'role':'user','content':[{'type':'input_text','text':PROMPT+' Modus: '+mode},{'type':'input_image','image_url':image,'detail':'high'}]}],'text':{'format':{'type':'json_object'}},'store':False}
-   req=urllib.request.Request('https://api.openai.com/v1/responses',data=json.dumps(payload).encode(),headers={'Authorization':'Bearer '+key,'Content-Type':'application/json'})
-   with urllib.request.urlopen(req,timeout=75) as f: result=json.load(f)
-   raw=''.join(c['text'] for o in result.get('output',[]) for c in o.get('content',[]) if c.get('type')=='output_text')
+   from copilot_vision import interpret
+   import asyncio
+   raw=asyncio.run(interpret(image,PROMPT+' Modus: '+mode))
    obj=json.loads(raw)
    if not isinstance(obj.get('entries'),list):raise ValueError('Invalid entries')
    data=json.dumps(obj,ensure_ascii=False).encode()
    self.send_response(200);self.send_header('Content-Type','application/json');self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(data)
   except urllib.error.HTTPError as e:self.send_error(502,'OpenAI API error '+str(e.code))
-  except Exception:self.send_error(502,'Vision request failed')
+  except Exception as e:
+   print('Copilot Vision:',type(e).__name__,flush=True)
+   self.send_error(502,'Copilot Vision failed; check model availability and authentication')
  def list_directory(self,path):return self.send_error(403)
 if __name__=='__main__':ThreadingHTTPServer(('127.0.0.1',8080),Handler).serve_forever()
