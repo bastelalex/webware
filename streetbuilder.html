@@ -336,7 +336,7 @@
     }
   </style>
   <header>
-    BAblocOS / StreetBuilder 0.6 <a href="./index.html">Firmenzentrale</a>
+    BAblocOS / StreetBuilder 0.7 <a href="./index.html">Firmenzentrale</a>
   </header>
   <main>
     <section>
@@ -600,7 +600,7 @@
                         Math.floor((v - Math.floor(v)) * tex.height)) *
                         tex.width);
                 }
-                const fog = Math.min(0.85, 0.004 / z);
+                const fog = Math.min(0.85, 0.002 / z);
                 buffer[4 * i] =
                   (image ? image[offset] : 255 * color.r) * shade * (1 - fog) +
                   fog * 198;
@@ -689,7 +689,7 @@
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = T.PCFSoftShadowMap;
     renderer.shadowMap.autoUpdate = false;
-    scene.fog = new T.FogExp2(0xc8d7dc, 0.009);
+    scene.fog = new T.FogExp2(0xc8d7dc, 0.004);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
     Object.assign(sun.shadow.camera, {
@@ -769,12 +769,12 @@
       closeAir();
       street = false;
       follow = false;
-      focus.set(4, 0, 9);
+      focus.set(3, 0, 19);
       pitch = -1.05;
       yaw = 0.35;
       camera.fov = 52;
       camera.updateProjectionMatrix();
-      radius = Math.max(62, 33 / camera.aspect);
+      radius = Math.max(88, 48 / camera.aspect);
       highlight("bend");
       refreshLight();
       pose();
@@ -797,15 +797,15 @@
       camera.updateProjectionMatrix();
       highlight(eye ? (reverse ? "reverse" : "street") : "above");
       if (demoMode) {
-        focus.set(7, 0, 10);
+        focus.set(7, 0, 18);
         if (eye) {
           sign = reverse ? -1 : 1;
-          station = reverse ? 32 : -29;
+          station = reverse ? 32 : -52;
           followRoad();
         } else {
           yaw = 0.55;
           pitch = -1.24;
-          radius = Math.max(75, 58 / camera.aspect);
+          radius = Math.max(92, 63 / camera.aspect);
         }
       }
       refreshLight();
@@ -843,7 +843,7 @@
     }
     function move(forward, side) {
       if (follow && !side) {
-        station = T.MathUtils.clamp(station + sign * forward, -45, 49);
+        station = T.MathUtils.clamp(station + sign * forward, -55, 49);
         followRoad();
         return;
       }
@@ -1045,24 +1045,24 @@
       for (const side of [-1, 1]) {
         const count = counts[side < 0 ? "A" : "B"];
         const bay = box(
-          5.4,
+          2.25,
           0.16,
           blocks * 10,
           0x64666a,
-          side * 6.7,
+          side * bayCenter,
           blocks * 5 + 1,
         );
         world.add(bay);
         for (let k = 0; k <= count; k++)
           part(
             world,
-            5.1,
+            2.1,
             0.013,
             0.085,
             0xf5f2dd,
-            side * 6.65,
+            side * bayCenter,
             0.17,
-            2.175 + k * 2.65,
+            1.5 + k * bayStep,
           );
       }
 
@@ -1149,7 +1149,7 @@
               );
           }
           for (const obj of world.children.slice(first))
-            obj.position.x += side * 5.4;
+            obj.position.x += side * 2.25;
         }
       }
       for (let i = 0; i < 10; i++) {
@@ -1501,11 +1501,7 @@
             brand: name,
             catalogId: fleet[choice][5],
             plate: "",
-            side: "B",
-            heading:
-              demoMode && Math.abs(p.x) > 4 && Math.abs(p.x) < 9.4 && p.z >= 1
-                ? Math.sign(p.x) * 90
-                : 0,
+            side: demoMode && p.x < -4 && p.x > -6.25 && p.z >= 1 ? "A" : "B",
           },
           placed.length,
         );
@@ -1840,6 +1836,7 @@
         status(err.message);
       }
     };
+    const bayCenter = 5.125, bayStep = 5;
     function wildauerScene(cars, address) {
       const counts = { A: 0, B: 0 };
       const vehicles = cars.map((v) => {
@@ -1848,12 +1845,14 @@
         return {
           ...v,
           side,
-          x: dir * 6.65,
-          z: 3.5 + counts[side]++ * 2.65,
-          heading: dir * 90,
+          x: dir * bayCenter,
+          z: 1.5 + (counts[side]++ + 0.5) * bayStep,
+          heading: side === "A" ? 180 : 0,
+          width: 1.68,
+          length: 4.05,
         };
       });
-      const length = Math.max(48, Math.max(counts.A, counts.B) * 2.65 + 7);
+      const length = Math.max(48, Math.max(counts.A, counts.B) * bayStep + 7);
       const blocks = Math.ceil(length / 10);
       applyScene({
         wildauer: true,
@@ -1870,7 +1869,7 @@
         vehicles,
         buildingMasses: Array.from({ length: blocks * 2 }, (_, i) => {
           const a = (i % blocks) * 10 + 1,
-            b = i < blocks ? -23.4 : 13.4;
+            b = i < blocks ? -20.25 : 10.25;
           return {
             footprint: [
               [b, a],
@@ -1888,7 +1887,7 @@
       $("sceneInfo").textContent =
         "Wildauer Straße · " +
         vehicles.length +
-        " Querparker · modellierter Straßenbogen, Maße geschätzt";
+        " Längsparker · modellierter Straßenbogen, Maße geschätzt";
       bendView();
     }
     $("demo").onclick = () =>
