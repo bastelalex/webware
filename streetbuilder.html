@@ -1,7 +1,1481 @@
-<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BAblocOS StreetBuilder</title><link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"><style> *{box-sizing:border-box}body{margin:0;background:#101722;color:#edf2fa;font:15px system-ui}header,section{padding:14px}header{background:#202d3b;font-weight:bold}a{color:#69d5ff}button,input,textarea{background:#26374a;color:white;border:1px solid #53677d;border-radius:6px;padding:10px;font:inherit}button{cursor:pointer}input,textarea{width:100%;margin:5px 0}main{display:grid;grid-template-columns:minmax(240px,340px) 1fr;gap:8px}#map,#scene{height:420px;min-width:0}#scene canvas{display:block;width:100%;height:100%}#photo{max-width:100%;max-height:200px}#fleet{display:flex;overflow:auto;gap:8px;padding:10px}#fleet button{white-space:nowrap}small{color:#aab8ca}@media(max-width:700px){main{grid-template-columns:1fr}#map,#scene{height:340px}}#fleet{position:relative;display:block;background:linear-gradient(#263e4d,#101a22);border:1px solid #526778;border-radius:10px;padding:8px;overflow:hidden}#tabs,#cards{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none}#tabs button{flex:none;padding:7px 10px}#tabs button.active,#cards button.active{border:2px solid #ffcf65;background:#40505c}#rail{position:relative;padding:4px 30px}#cards{scroll-snap-type:x mandatory;scroll-behavior:smooth;align-items:center;padding:8px 4px}#cards button{flex:0 0 142px;scroll-snap-align:center;white-space:normal;display:grid;place-items:center;gap:4px;transition:transform .18s;transform:scale(.91);min-height:110px}#cards button.active{transform:scale(1)}#cards canvas{width:120px;height:70px}#prev,#next{position:absolute;top:35%;z-index:2;padding:8px}#prev{left:0}#next{right:0}#picked{font-size:12px;color:#ffdc91;padding:5px}#scene{height:clamp(340px,65vh,760px)}</style><header>BAblocOS / StreetBuilder 0.4 <a href="./index.html">Firmenzentrale</a></header><main><section><h2>01 · Negativ</h2><input id="file" type="file" accept="image/*"><img id="photo"><button id="ocr">Mit OpenAI erkennen</button><textarea id="raw" placeholder="OCR-Text oder manuelle Korrektur"></textarea><label>Straße, Hausnummer, Ort<input id="address" placeholder="Straße, Berlin"></label><button id="find">02 · Stadtplan suchen</button><div id="results"></div><p id="status" role="status"></p><small>OpenAI Vision über lokales Backend. Ergebnisse prüfen.</small></section><section><h2>02 · Stadtplan</h2><div id="map"></div><h2>03 · GTA Low-poly Blockout</h2><div><button id="demo">Wildauer Demo · 13 Autos</button><label>Szenen-JSON laden<input id="sceneFile" type="file" accept=".json,application/json"></label><p id="sceneInfo" role="status"></p></div><div id="scene"></div><div id="fleet"></div><button id="reset">Platzierungen löschen</button><button id="export">Szenen-JSON exportieren</button><p><small>OpenStreetMap-Geometrie; Gebäudehöhen bei fehlenden Angaben geschätzt. Objekte frei platzierbar, noch keine Kollisions- oder Kabelprüfung.</small></p></section></main><script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script><script src="./catalog.js"></script><script type="module">import * as T from 'https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js';const $=id=>document.getElementById(id),status=s=>$('status').textContent=s;let selected=null,geo=[],placed=[],fileURL,choice=0;const map=L.map('map').setView([52.52,13.405],13);L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© OpenStreetMap contributors',maxZoom:19}).addTo(map);let layer=L.layerGroup().addTo(map);const scene=new T.Scene();scene.background=new T.Color(0x9db7c5);const camera=new T.PerspectiveCamera(45,1,.1,2000),renderer=new T.WebGLRenderer({antialias:true});$('scene').append(renderer.domElement);scene.add(new T.HemisphereLight(0xffffff,0x59644e,2));const sun=new T.DirectionalLight(0xffefd5,2);sun.position.set(80,130,40);scene.add(sun);const world=new T.Group(),objects=new T.Group();scene.add(world,objects);let ground,localMode=false,focus=new T.Vector3();function fit(){let w=$('scene').clientWidth,h=$('scene').clientHeight;renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix()}new ResizeObserver(fit).observe($('scene'));camera.position.set(65,75,65);camera.lookAt(0,0,0);const zoom=f=>{let offset=camera.position.clone().sub(focus).multiplyScalar(f);offset.setLength(Math.max(8,Math.min(500,offset.length())));camera.position.copy(focus).add(offset);camera.lookAt(focus)};renderer.domElement.addEventListener("wheel",e=>{e.preventDefault();zoom(e.deltaY>0?1.12:.89)},{passive:false});const controls=document.createElement("div");for(const [label,f] of [["Zoom +",.75],["Zoom −",1.33]]){let b=document.createElement("button");b.textContent=label;b.onclick=()=>zoom(f);controls.append(b)}$("scene").before(controls);function mesh(g,c){return new T.Mesh(g,new T.MeshStandardMaterial({color:c,side:T.DoubleSide}))}function box(w,h,d,c,x,z){let m=mesh(new T.BoxGeometry(w,h,d),c);m.position.set(x,h/2,z);return m}function clear(group){for(const m of [...group.children]){group.remove(m);m.geometry?.dispose();m.material?.dispose()}}function xy(lat,lon){return [(lon-selected.lon)*111320*Math.cos(selected.lat*Math.PI/180),-(lat-selected.lat)*111320]}function rebuild(){clear(world);ground=mesh(new T.PlaneGeometry(500,500),0x829176);ground.rotation.x=-Math.PI/2;ground.position.y=-.12;world.add(ground);for(const e of geo){if(!e.geometry?.length)continue;let p=e.geometry.map(v=>xy(v.lat,v.lon));if(e.tags?.building&&p.length>3){let shape=new T.Shape();p.forEach(([x,z],i)=>i?shape.lineTo(x,-z):shape.moveTo(x,-z));shape.closePath();let h=parseFloat(e.tags.height)||parseFloat(e.tags['building:levels'])*3||10;let m=mesh(new T.ExtrudeGeometry(shape,{depth:Math.min(70,Math.max(3,h)),bevelEnabled:false}),0xb4a38e);m.rotation.x=-Math.PI/2;world.add(m)}else if(e.tags?.highway){for(let i=1;i<p.length;i++){let [x,z]=p[i-1],[a,b]=p[i],d=Math.hypot(a-x,b-z);if(d<.1)continue;let w=e.tags.highway==='footway'?2:7;let m=box(w,.08,d+.1,0x55585a,(a+x)/2,(b+z)/2);m.rotation.y=Math.atan2(a-x,b-z);world.add(m)}}}}rebuild();$('file').onchange=()=>{let f=$('file').files[0];if(!f)return;if(fileURL)URL.revokeObjectURL(fileURL);fileURL=URL.createObjectURL(f);$('photo').src=fileURL};$('ocr').onclick=async()=>{let f=$('file').files[0];if(!f)return status('Foto wählen');if(!confirm('Anonymisiertes Bild an OpenAI senden?'))return;try{status('OpenAI interpretiert die Skizze…');let image=await new Promise((ok,no)=>{let r=new FileReader();r.onload=()=>ok(r.result);r.onerror=no;r.readAsDataURL(f)});let res=await fetch('./api/vision',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({image,mode:'sketch'}),signal:AbortSignal.timeout(90000)});if(!res.ok)throw Error('Vision-Backend nicht erreichbar: '+res.status);let j=await res.json();$('raw').value=JSON.stringify(j,null,2);$('address').value=j.street||'';status('KI-Ergebnis prüfen und Stadtplan suchen.')}catch(e){status(e.message)}};$('find').onclick=async()=>{let q=$('address').value.trim();if(!q)return status('Adresse eingeben');try{status('Suche…');let r=await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&q='+encodeURIComponent(q));if(!r.ok)throw Error(r.status);let a=await r.json();$('results').replaceChildren();for(const e of a){let b=document.createElement('button');b.textContent=e.display_name;b.onclick=()=>load(e);$('results').append(b)}status(a.length?'Treffer bestätigen':'Keine Treffer')}catch(e){status('Kartensuche fehlgeschlagen: '+e.message)}};async function load(e){localMode=false;focus.set(0,0,0);camera.position.set(65,75,65);camera.lookAt(focus);selected={lat:+e.lat,lon:+e.lon,name:e.display_name};map.setView([selected.lat,selected.lon],18);layer.clearLayers();L.marker([selected.lat,selected.lon]).addTo(layer);geo=[];clear(objects);placed=[];rebuild();try{status('Lade Straßen und Gebäude…');let query='[out:json][timeout:25];(way(around:130,'+selected.lat+','+selected.lon+')[highway];way(around:130,'+selected.lat+','+selected.lon+')[building];);out geom;';let r=await fetch('https://overpass-api.de/api/interpreter',{method:'POST',body:new URLSearchParams({data:query})});if(!r.ok)throw Error(r.status);geo=(await r.json()).elements||[];for(const e of geo){let p=e.geometry?.map(v=>[v.lat,v.lon]);if(!p)continue;if(e.tags.building)L.polygon(p,{color:'#886b50',weight:1}).addTo(layer);else L.polyline(p,{color:'#456fa5',weight:3}).addTo(layer)}rebuild();status(geo.length+' Kartenelemente geladen. Modell bereit.')}catch(e){status('Geometrie nicht verfügbar: '+e.message)}}const catalog=window.BABLOC_CATALOG||{};const categories=[['PKW','Bestandsfahrzeuge'],['Produktion','Production Trailer'],['Garderobe','Production Trailer'],['Maschinen','Generatoren'],['Schilder','Verkehrszeichen'],['Baken','Infrastruktur']];let fleet=[];const dock=$('fleet');dock.innerHTML='<div id="tabs"></div><div id="rail"><button id="prev" aria-label="Zurück">‹</button><div id="cards"></div><button id="next" aria-label="Weiter">›</button></div><div id="picked"></div>';function drawCategory(i){const [label,cat]=categories[i];const all=Object.entries(catalog).filter(([id,o])=>o.category===cat||(i===0&&o.category==='Firmenfahrzeuge'));fleet=all.map(([id,o])=>[o.name,Number(o.dims?.[1])||2,Number(o.dims?.[2])||2,Number(o.dims?.[0])||4,parseInt((o.color||'#8a9ba8').replace('#',''),16)||0x8a9ba8,id]);if(!fleet.length)fleet=[[label,2,2,4,0x8a9ba8,'generic']];choice=0;$('cards').replaceChildren();$('tabs').querySelectorAll('button').forEach((b,j)=>b.classList.toggle('active',i===j));fleet.forEach((f,j)=>{let b=document.createElement('button');let pic=document.createElement('canvas');pic.width=130;pic.height=76;let ctx=pic.getContext('2d');ctx.fillStyle='#13222b';ctx.fillRect(0,0,130,76);ctx.fillStyle='#0005';ctx.beginPath();ctx.ellipse(65,62,49,9,0,0,Math.PI*2);ctx.fill();let col='#'+f[4].toString(16).padStart(6,'0');if(i===4||i===5){ctx.fillStyle='#a5adb0';ctx.fillRect(62,23,5,39);ctx.fillStyle=i===4?'#d83c40':'#ef8733';ctx.fillRect(48,9,34,32);ctx.fillStyle='#fff';ctx.fillRect(51,22,28,5)}else{ctx.fillStyle=col;ctx.fillRect(21,24,88,30);ctx.fillStyle='#c2d4d8';ctx.fillRect(26,18,65,13);ctx.fillStyle='#263c48';ctx.fillRect(77,26,22,12);ctx.fillStyle='#14191b';for(let x of [38,91]){ctx.beginPath();ctx.arc(x,56,9,0,Math.PI*2);ctx.fill();ctx.fillStyle='#86939a';ctx.beginPath();ctx.arc(x,56,4,0,Math.PI*2);ctx.fill();ctx.fillStyle='#14191b'}}let t=document.createElement('strong');t.textContent=f[0];b.append(pic,t);b.onclick=()=>selectCard(j,true);$('cards').append(b)});$('cards').scrollLeft=0;selectCard(0,false)}function selectCard(j,scroll){choice=j;$('cards').querySelectorAll('button').forEach((b,k)=>b.classList.toggle('active',j===k));$('picked').textContent=fleet[j][0]+' · in die 3D-Szene tippen';if(scroll)$('cards').children[j].scrollIntoView({behavior:'smooth',block:'nearest',inline:'center'})}categories.forEach(([label],i)=>{let b=document.createElement('button');b.textContent=label;b.onclick=()=>drawCategory(i);$('tabs').append(b)});$('prev').onclick=()=>selectCard((choice+fleet.length-1)%fleet.length,true);$('next').onclick=()=>selectCard((choice+1)%fleet.length,true);drawCategory(0);renderer.domElement.onclick=e=>{if(!selected&&!localMode)return status('Erst Straße bestätigen oder Szene laden');let r=renderer.domElement.getBoundingClientRect(),ray=new T.Raycaster();ray.setFromCamera(new T.Vector2((e.clientX-r.left)/r.width*2-1,-(e.clientY-r.top)/r.height*2+1),camera);let p=new T.Vector3();if(!ray.ray.intersectPlane(new T.Plane(new T.Vector3(0,1,0),0),p))return;let [name,w,h,d,c]=fleet[choice];objects.add(box(w,h,d,c,p.x,p.z));placed.push({name,catalogId:fleet[choice][5],x:p.x,z:p.z})};$('reset').onclick=()=>{clear(objects);placed=[]};$('export').onclick=()=>{let a=document.createElement('a'),u=URL.createObjectURL(new Blob([JSON.stringify({selected,geo,placed,ocr:$('raw').value},null,2)],{type:'application/json'}));a.href=u;a.download='streetbuilder.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),2000)};function part(group,w,h,d,c,x,y,z){let m=mesh(new T.BoxGeometry(w,h,d),c);m.position.set(x,y,z);group.add(m);return m}
-function car(v,i){let g=new T.Group(),w=Number(v.width)||1.8,l=Number(v.length)||4.5;let palette=[0x334c65,0xb7bdc2,0x646a71,0xe5e4d8,0x8c3938,0x38423e],c=palette[i%palette.length];part(g,w,.55,l,c,0,.62,0);part(g,w*.88,.48,l*.53,0x263e4c,0,1.08,-l*.04);part(g,w*.79,.10,l*.37,c,0,1.36,-l*.04);for(let x of [-w*.49,w*.49])for(let z of [-l*.31,l*.31]){let wheel=mesh(new T.CylinderGeometry(.32,.32,.19,12),0x202226);wheel.rotation.z=Math.PI/2;wheel.position.set(x,.32,z);g.add(wheel)}for(let x of [-w*.32,w*.32]){part(g,.36,.15,.06,0xffedb5,x,.69,l*.5);part(g,.34,.15,.06,0xc62d26,x,.69,-l*.5)}let cv=document.createElement('canvas');cv.width=256;cv.height=64;let ctx=cv.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,256,64);ctx.fillStyle='#16438b';ctx.fillRect(0,0,23,64);ctx.fillStyle='#111';ctx.font='bold 30px sans-serif';ctx.textAlign='center';ctx.fillText(String(v.plate||'DEMO').slice(0,18),138,42,225);let tex=new T.CanvasTexture(cv),p=new T.Mesh(new T.PlaneGeometry(.72,.18),new T.MeshBasicMaterial({map:tex}));p.position.set(0,.63,l*.5+.04);g.add(p);g.position.set(Number(v.x),0,Number(v.z));g.rotation.y=v.side==='A'?Math.PI:0;g.userData={brand:v.brand,plate:v.plate};objects.add(g);placed.push({...v,name:v.brand||'PKW',type:'car'});}
-function lineRoad(p,q,w){let dx=q[0]-p[0],dz=q[1]-p[1],d=Math.hypot(dx,dz);if(!d)return;for(let [width,h,col] of [[w+4,.12,0xa9a7a0],[w,.16,0x45494c]]){let m=box(width,h,d+.12,col,(p[0]+q[0])/2,(p[1]+q[1])/2);m.rotation.y=Math.atan2(dx,dz);world.add(m)}}
-function applyScene(j){if(!Array.isArray(j.vehicles)||!j.vehicles.every(v=>Number.isFinite(v.x)&&Number.isFinite(v.z)))throw Error('Szenenformat: vehicles mit x/z erforderlich');if(j.vehicles.length>500)throw Error('Maximal 500 Fahrzeuge');localMode=true;selected=null;geo=[];clear(objects);placed=[];rebuild();for(let r of j.roads||[]){if(!Array.isArray(r.centerline))continue;for(let i=1;i<r.centerline.length;i++)lineRoad(r.centerline[i-1],r.centerline[i],Number(r.width)||8)}for(let b of j.buildingMasses||[]){let p=b.footprint;if(!Array.isArray(p)||p.length<3)continue;let sh=new T.Shape();p.forEach(([x,z],i)=>i?sh.lineTo(x,-z):sh.moveTo(x,-z));sh.closePath();let m=mesh(new T.ExtrudeGeometry(sh,{depth:Number(b.height)||10,bevelEnabled:false}),0xb7a58d);m.rotation.x=-Math.PI/2;world.add(m)}j.vehicles.forEach(car);if(j.vehicles.length){let z=j.vehicles.reduce((a,v)=>a+v.z,0)/j.vehicles.length;focus.set(0,0,z);camera.position.copy(focus).add(new T.Vector3(36,52,48));camera.lookAt(focus)}$('sceneInfo').textContent=j.vehicles.length+' Fahrzeuge · lokale Skizzenkoordinaten, keine GPS-Zuordnung';$('address').value='Wildauer Straße, Berlin-Lichtenrade';status('Szene geladen');}
-$('sceneFile').onchange=async e=>{try{applyScene(JSON.parse(await e.target.files[0].text()))}catch(err){status(err.message)}};
-$('demo').onclick=()=>applyScene({roads:[{width:8,centerline:[[0,0],[0,78]]},{width:8,centerline:[[0,0],[2,-2],[8,-5],[16,-6],[28,-6]]}],buildingMasses:[{footprint:[[-18,0],[-8,0],[-8,80],[-18,80]],height:10},{footprint:[[8,0],[18,0],[18,80],[8,80]],height:10}],vehicles:[...['VW','Mercedes','Skoda'].map((brand,i)=>({brand,plate:'DEMO '+(i+1),side:'B',x:3,z:8.5+i*5.2})),...['Opel','Mercedes','Ford','Dacia','Citroën','Mercedes','Jeep','Mercedes','Renault','Renault'].map((brand,i)=>({brand,plate:'DEMO '+(i+4),side:'A',x:-3,z:20.5+i*6}))]});
-renderer.setAnimationLoop(()=>renderer.render(scene,camera));fit();</script></html>
+<!doctype html>
+<html lang="de">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  /><title>BAblocOS StreetBuilder</title
+  ><link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+  /><style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #101722;
+      color: #edf2fa;
+      font: 15px system-ui;
+    }
+    header,
+    section {
+      padding: 14px;
+    }
+    header {
+      background: #202d3b;
+      font-weight: bold;
+    }
+    a {
+      color: #69d5ff;
+    }
+    button,
+    input,
+    textarea {
+      background: #26374a;
+      color: white;
+      border: 1px solid #53677d;
+      border-radius: 6px;
+      padding: 10px;
+      font: inherit;
+    }
+    button {
+      cursor: pointer;
+    }
+    input,
+    textarea {
+      width: 100%;
+      margin: 5px 0;
+    }
+    main {
+      display: grid;
+      grid-template-columns: minmax(240px, 340px) 1fr;
+      gap: 8px;
+    }
+    #map,
+    #scene {
+      height: 420px;
+      min-width: 0;
+    }
+    #scene canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    #photo {
+      max-width: 100%;
+      max-height: 200px;
+    }
+    #fleet {
+      display: flex;
+      overflow: auto;
+      gap: 8px;
+      padding: 10px;
+    }
+    #fleet button {
+      white-space: nowrap;
+    }
+    small {
+      color: #aab8ca;
+    }
+    @media (max-width: 700px) {
+      main {
+        grid-template-columns: 1fr;
+      }
+      #map,
+      #scene {
+        height: 340px;
+      }
+    }
+    #fleet {
+      position: relative;
+      display: block;
+      background: linear-gradient(#263e4d, #101a22);
+      border: 1px solid #526778;
+      border-radius: 10px;
+      padding: 8px;
+      overflow: hidden;
+    }
+    #tabs,
+    #cards {
+      display: flex;
+      gap: 8px;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    #tabs button {
+      flex: none;
+      padding: 7px 10px;
+    }
+    #tabs button.active,
+    #cards button.active {
+      border: 2px solid #ffcf65;
+      background: #40505c;
+    }
+    #rail {
+      position: relative;
+      padding: 4px 30px;
+    }
+    #cards {
+      scroll-snap-type: x mandatory;
+      scroll-behavior: smooth;
+      align-items: center;
+      padding: 8px 4px;
+    }
+    #cards button {
+      flex: 0 0 142px;
+      scroll-snap-align: center;
+      white-space: normal;
+      display: grid;
+      place-items: center;
+      gap: 4px;
+      transition: transform 0.18s;
+      transform: scale(0.91);
+      min-height: 110px;
+    }
+    #cards button.active {
+      transform: scale(1);
+    }
+    #cards canvas {
+      width: 120px;
+      height: 70px;
+    }
+    #prev,
+    #next {
+      position: absolute;
+      top: 35%;
+      z-index: 2;
+      padding: 8px;
+    }
+    #prev {
+      left: 0;
+    }
+    #next {
+      right: 0;
+    }
+    #picked {
+      font-size: 12px;
+      color: #ffdc91;
+      padding: 5px;
+    }
+    #scene {
+      height: clamp(340px, 65vh, 760px);
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    body {
+      background: #10171b;
+    }
+    main {
+      display: flex;
+      flex-direction: column;
+      max-width: 1600px;
+      margin: auto;
+    }
+    main > section:first-child {
+      order: 2;
+    }
+    main > section:nth-child(2) {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+    #stage,
+    #fleet {
+      order: -2;
+    }
+    #fleet {
+      order: -1;
+    }
+    #stage {
+      position: relative;
+      background: #14222c;
+      overflow: hidden;
+      border-radius: 12px;
+    }
+    #scene {
+      height: clamp(380px, 65dvh, 950px);
+    }
+    #scene canvas {
+      touch-action: none;
+      cursor: grab;
+    }
+    #toolbar,
+    #steps {
+      position: absolute;
+      display: flex;
+      gap: 5px;
+      flex-wrap: wrap;
+      left: 12px;
+      right: 12px;
+    }
+    #toolbar {
+      top: 12px;
+    }
+    #steps {
+      bottom: 12px;
+      align-items: center;
+    }
+    #stage button,
+    #steps span {
+      background: #101b22df;
+      border: 1px solid #ffffff47;
+      border-radius: 8px;
+      font-size: 14px;
+      padding: 10px;
+      color: white;
+    }
+    #stage button.on {
+      background: #ffe27b;
+      color: #152029;
+    }
+    #steps span {
+      margin-left: auto;
+    }
+    #stage.wide {
+      position: fixed;
+      inset: 0;
+      z-index: 5000;
+      border-radius: 0;
+    }
+    #stage.wide #scene {
+      height: 100dvh;
+    }
+    .locked {
+      overflow: hidden;
+    }
+    #fleet {
+      margin-top: 8px;
+    }
+    #fleet,
+    #stage {
+      min-width: 0;
+    }
+    #toolbar button:last-child {
+      margin-left: auto;
+    }
+    @media (max-width: 650px) {
+      section {
+        padding: 5px;
+      }
+      #steps span {
+        display: none;
+      }
+      #stage button {
+        padding: 9px;
+        font-size: 13px;
+      }
+      #scene {
+        height: 61dvh;
+      }
+      header {
+        font-size: 13px;
+      }
+      #toolbar,
+      #steps {
+        left: 6px;
+        right: 6px;
+      }
+      #cards button {
+        flex-basis: 118px;
+      }
+    }
+  </style>
+  <header>
+    BAblocOS / StreetBuilder 0.5 <a href="./index.html">Firmenzentrale</a>
+  </header>
+  <main>
+    <section>
+      <h2>01 · Negativ</h2>
+      <input id="file" type="file" accept="image/*" /><img id="photo" /><button
+        id="ocr"
+      >
+        Mit OpenAI erkennen</button
+      ><textarea
+        id="raw"
+        placeholder="OCR-Text oder manuelle Korrektur"
+      ></textarea
+      ><label
+        >Straße, Hausnummer, Ort<input
+          id="address"
+          placeholder="Straße, Berlin" /></label
+      ><button id="find">02 · Stadtplan suchen</button>
+      <div id="results"></div>
+      <p id="status" role="status"></p>
+      <small>OpenAI Vision über lokales Backend. Ergebnisse prüfen.</small>
+    </section>
+    <section>
+      <h2>02 · Stadtplan</h2>
+      <div id="map"></div>
+      <h2>Straßenszene</h2>
+      <div>
+        <button id="demo">Wildauer Demo · 13 Autos</button
+        ><label
+          >Szenen-JSON laden<input
+            id="sceneFile"
+            type="file"
+            accept=".json,application/json"
+        /></label>
+        <p id="sceneInfo" role="status"></p>
+      </div>
+      <div id="stage">
+        <div id="scene"></div>
+        <div id="toolbar">
+          <button id="street">Straßenflucht</button
+          ><button id="reverse">Gegenrichtung</button
+          ><button id="above">Übersicht</button
+          ><button id="full">Vollbild</button>
+        </div>
+        <div id="steps">
+          <button id="back">Zurück</button><button id="go">Vor</button
+          ><button id="minus" aria-label="Herauszoomen">−</button
+          ><button id="plus" aria-label="Heranzoomen">+</button
+          ><button id="place">Platzieren</button
+          ><span>Ziehen zum Drehen · WASD zum Gehen</span>
+        </div>
+      </div>
+      <div id="fleet"></div>
+      <button id="reset">Platzierungen löschen</button
+      ><button id="export">Szenen-JSON exportieren</button>
+      <p>
+        <small
+          >OpenStreetMap-Geometrie; Gebäudehöhen bei fehlenden Angaben
+          geschätzt. Objekte frei platzierbar, noch keine Kollisions- oder
+          Kabelprüfung.</small
+        >
+      </p>
+    </section>
+  </main>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="./catalog.js"></script>
+  <script type="module">
+    import * as T from "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js";
+    const $ = (id) => document.getElementById(id),
+      status = (s) => ($("status").textContent = s);
+    let selected = null,
+      geo = [],
+      placed = [],
+      fileURL,
+      choice = 0;
+    const map = L.map("map").setView([52.52, 13.405], 13);
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      attribution: "© OpenStreetMap contributors",
+      maxZoom: 19,
+    }).addTo(map);
+    let layer = L.layerGroup().addTo(map);
+    const scene = new T.Scene();
+    scene.background = new T.Color(0x9db7c5);
+    const camera = new T.PerspectiveCamera(45, 1, 0.1, 2000),
+      renderer = new T.WebGLRenderer({ antialias: true });
+    $("scene").append(renderer.domElement);
+    scene.add(new T.HemisphereLight(0xffffff, 0x59644e, 2));
+    const sun = new T.DirectionalLight(0xffefd5, 2);
+    sun.position.set(80, 130, 40);
+    scene.add(sun);
+    const world = new T.Group(),
+      objects = new T.Group();
+    scene.add(world, objects);
+    let ground,
+      localMode = false,
+      focus = new T.Vector3();
+    function fit() {
+      let w = $("scene").clientWidth,
+        h = $("scene").clientHeight;
+      dirty = true;
+      renderer.setSize(w, h, false);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+    }
+    new ResizeObserver(fit).observe($("scene"));
+    camera.position.set(65, 75, 65);
+    camera.lookAt(0, 0, 0);
+    const surface = renderer.domElement;
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 1.65));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = T.PCFSoftShadowMap;
+    renderer.shadowMap.autoUpdate = false;
+    scene.fog = new T.FogExp2(0xc8d7dc, 0.009);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    Object.assign(sun.shadow.camera, {
+      left: -52,
+      right: 52,
+      top: 52,
+      bottom: -52,
+      near: 1,
+      far: 240,
+    });
+    sun.shadow.camera.updateProjectionMatrix();
+    sun.shadow.normalBias = 0.025;
+    sun.shadow.bias = -0.00015;
+    scene.add(sun.target);
+    const sky = new T.Mesh(
+      new T.SphereGeometry(800, 32, 16),
+      new T.ShaderMaterial({
+        side: T.BackSide,
+        depthWrite: false,
+        vertexShader:
+          "varying vec3 v;void main(){v=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}",
+        fragmentShader:
+          "varying vec3 v;void main(){vec3 n=normalize(v);float t=smoothstep(-.05,.68,n.y);gl_FragColor=vec4(mix(vec3(.84,.89,.92),vec3(.21,.51,.78),pow(t,.55)),1.);}",
+      }),
+    );
+    scene.add(sky);
+    let street = true,
+      yaw = 0,
+      pitch = 0,
+      radius = 63,
+      axis,
+      dirty = true;
+    const points = new Map();
+    let moved = false,
+      origin,
+      place = false;
+    function refreshLight() {
+      sun.target.position.copy(focus);
+      sun.position.copy(focus).add(new T.Vector3(-36, 64, 39));
+      renderer.shadowMap.needsUpdate = true;
+      dirty = true;
+    }
+    function pose() {
+      const direction = new T.Vector3(
+        Math.sin(yaw) * Math.cos(pitch),
+        Math.sin(pitch),
+        -Math.cos(yaw) * Math.cos(pitch),
+      );
+      if (!street)
+        camera.position.copy(focus).addScaledVector(direction, -radius);
+      camera.lookAt(camera.position.clone().add(direction));
+      sky.position.copy(camera.position);
+      camera.updateMatrixWorld();
+      dirty = true;
+    }
+    function setView(eye, reverse = false) {
+      street = eye;
+      const [start, end] = reverse ? [axis[1], axis[0]] : axis;
+      focus.copy(start).lerp(end, 0.5);
+      yaw = Math.atan2(end.x - start.x, start.z - end.z);
+      pitch = eye ? -0.045 : -0.74;
+      radius = Math.max(26, Math.min(180, start.distanceTo(end) * 0.92));
+      if (eye) {
+        camera.position.copy(start).lerp(end, 0.055);
+        camera.position.y = 1.68;
+      } else yaw += 0.5;
+      camera.fov = eye ? 68 : 48;
+      camera.updateProjectionMatrix();
+      $("street").classList.toggle("on", eye);
+      $("above").classList.toggle("on", !eye);
+      refreshLight();
+      pose();
+    }
+    function alignRoad(roads) {
+      let best = -Infinity;
+      axis = [new T.Vector3(0, 0, 20), new T.Vector3(0, 0, -20)];
+      for (const path of roads) {
+        for (let i = 1; i < path.length; i++) {
+          const [x, z] = path[i - 1],
+            [u, v] = path[i];
+          const a = new T.Vector3(x, 0, z),
+            b = new T.Vector3(u, 0, v);
+          const score =
+            a.distanceTo(b) -
+            0.55 *
+              new T.Line3(a, b)
+                .closestPointToPoint(new T.Vector3(), true, new T.Vector3())
+                .length();
+          if (score > best && a.distanceTo(b) > 0.5) {
+            axis = [b, a];
+            best = score;
+          }
+        }
+      }
+      setView(true);
+    }
+    function zoom(f) {
+      if (street) {
+        camera.fov = T.MathUtils.clamp(camera.fov * f, 26, 92);
+        camera.updateProjectionMatrix();
+      } else radius = T.MathUtils.clamp(radius * f, 4, 420);
+      pose();
+    }
+    function move(forward, side) {
+      const p = street ? camera.position : focus;
+      p.x += Math.sin(yaw) * forward + Math.cos(yaw) * side;
+      p.z += -Math.cos(yaw) * forward + Math.sin(yaw) * side;
+      pose();
+    }
+    $("street").onclick = () => setView(true);
+    $("reverse").onclick = () => setView(true, true);
+    $("above").onclick = () => setView(false);
+    $("plus").onclick = () => zoom(0.82);
+    $("minus").onclick = () => zoom(1.22);
+    $("go").onclick = () => move(4, 0);
+    $("back").onclick = () => move(-4, 0);
+    $("place").onclick = () => {
+      place = !place;
+      $("place").classList.toggle("on", place);
+      $("place").textContent = place ? "Platzieren aktiv" : "Platzieren";
+      surface.style.cursor = place ? "crosshair" : "grab";
+    };
+    $("full").onclick = () => {
+      $("stage").classList.toggle("wide");
+      document.body.classList.toggle("locked");
+      $("full").textContent = $("stage").classList.contains("wide")
+        ? "Schließen"
+        : "Vollbild";
+      fit();
+      dirty = true;
+    };
+    surface.onwheel = (e) => {
+      e.preventDefault();
+      zoom(e.deltaY > 0 ? 1.09 : 0.917);
+    };
+    surface.onpointerdown = (e) => {
+      surface.setPointerCapture(e.pointerId);
+      points.set(e.pointerId, [e.clientX, e.clientY]);
+      if (points.size === 1) {
+        origin = [e.clientX, e.clientY];
+        moved = false;
+      } else moved = true;
+    };
+    surface.onpointermove = (e) => {
+      const prev = points.get(e.pointerId);
+      if (!prev) return;
+      const x = e.clientX,
+        y = e.clientY,
+        dx = x - prev[0],
+        dy = y - prev[1];
+      if (Math.hypot(x - origin[0], y - origin[1]) > 5) moved = true;
+      if (points.size === 2) {
+        const other = [...points.values()].find((p) => p !== prev);
+        const gap = (p) =>
+          Math.max(4, Math.hypot(other[0] - p[0], other[1] - p[1]));
+        zoom(gap(prev) / gap([x, y]));
+      } else if (moved) {
+        yaw -= dx * 0.006;
+        pitch = T.MathUtils.clamp(
+          pitch + dy * 0.005,
+          street ? -1.48 : -1.55,
+          street ? 1.48 : -0.035,
+        );
+        pose();
+      }
+      points.set(e.pointerId, [x, y]);
+    };
+    surface.onpointerup = (e) => {
+      if (
+        points.delete(e.pointerId) &&
+        !points.size &&
+        !moved &&
+        place &&
+        e.button === 0
+      )
+        drop(e);
+    };
+    surface.onlostpointercapture = surface.onpointercancel = (e) =>
+      points.delete(e.pointerId);
+    window.addEventListener("keydown", (e) => {
+      if (e.target.closest("input,textarea,select,[contenteditable]")) return;
+      if (e.key === "Escape" && $("stage").classList.contains("wide"))
+        $("full").click();
+      const step = { w: [2, 0], s: [-2, 0], a: [0, -2], d: [0, 2] }[
+        e.key.toLowerCase()
+      ];
+      if (step) move(...step);
+    });
+    function texture(draw, size = 512) {
+      const c = document.createElement("canvas");
+      c.width = c.height = size;
+      draw(c.getContext("2d"), size);
+      const t = new T.CanvasTexture(c);
+      t.colorSpace = T.SRGBColorSpace;
+      t.wrapS = t.wrapT = T.RepeatWrapping;
+      t.anisotropy = 4;
+      return t;
+    }
+    const asphalt = texture((ctx, n) => {
+      const pixels = ctx.createImageData(n, n);
+      for (let i = 0; i < pixels.data.length; i += 4) {
+        const k = 64 + Math.random() * 40;
+        pixels.data.set([k, k + 2, k + 4, 255], i);
+      }
+      ctx.putImageData(pixels, 0, 0);
+    });
+    const walls = ["#cfbda5", "#b58063", "#d7cdb5", "#9daba6"].map((color) =>
+      texture((ctx) => {
+        ctx.fillStyle = color;
+        ctx.fillRect(0, 0, 512, 512);
+        for (let i = 0; i < 45000; i++) {
+          ctx.fillStyle = Math.random() > 0.5 ? "#0001" : "#fff1";
+          ctx.fillRect(Math.random() * 512, Math.random() * 512, 2, 2);
+        }
+        for (let y of [0, 256]) {
+          ctx.fillStyle = "#0003";
+          ctx.fillRect(0, y, 512, 10);
+          ctx.fillStyle = "#efe5cd";
+          ctx.fillRect(0, y, 512, 4);
+          for (let x of [65, 321]) {
+            ctx.fillStyle = "#0004";
+            ctx.fillRect(x + 6, y + 44, 132, 165);
+            ctx.fillStyle = "#f3e7d2";
+            ctx.fillRect(x, y + 38, 128, 164);
+            let glass = ctx.createLinearGradient(0, y + 42, 0, y + 195);
+            glass.addColorStop(0, "#1c303c");
+            glass.addColorStop(1, "#78929e");
+            ctx.fillStyle = glass;
+            ctx.fillRect(x + 7, y + 45, 114, 148);
+            ctx.fillStyle = "#e7e1cf";
+            ctx.fillRect(x + 62, y + 42, 5, 156);
+            ctx.fillRect(x, y + 89, 128, 5);
+            ctx.fillRect(x - 7, y + 198, 142, 8);
+          }
+        }
+      }),
+    );
+    function facade(m) {
+      const { position, uv, normal } = m.geometry.attributes;
+      for (let i = 0; i < position.count; i++) {
+        const x = position.getX(i),
+          y = position.getY(i),
+          z = position.getZ(i);
+        uv.setXY(i, (x * normal.getY(i) - y * normal.getX(i)) / 6, z / 6.4);
+      }
+      m.material.map = walls[world.children.length % walls.length];
+      m.material.color.set(0xffffff);
+      m.castShadow = m.receiveShadow = true;
+    }
+    function roadSurface(m, w, d) {
+      const uv = m.geometry.attributes.uv;
+      for (let i = 0; i < uv.count; i++)
+        uv.setXY(i, (uv.getX(i) * w) / 4, (uv.getY(i) * d) / 4);
+      m.material.map = asphalt;
+      m.material.color.set(0xffffff);
+      m.receiveShadow = true;
+    }
+    function boulevard() {
+      for (let side of [-1, 1]) {
+        for (let i = 0; i < 8; i++) {
+          const z = 4 + i * 10;
+          part(world, 3.8, 0.21, 10, 0xbeb9ac, side * 6, 0.105, z);
+          part(world, 0.18, 0.25, 9.96, 0xdedbcf, side * 4.08, 0.125, z);
+          for (let k = 0; k < 5; k++)
+            part(
+              world,
+              3.6,
+              0.01,
+              0.024,
+              0x88867f,
+              side * 6,
+              0.212,
+              z - 5 + 2 * k,
+            );
+          if (i % 2 === 0) {
+            const pole = mesh(
+              new T.CylinderGeometry(0.045, 0.09, 6, 10),
+              0x48535a,
+            );
+            pole.position.set(side * 4.65, 3, z);
+            world.add(pole);
+            part(world, 1.5, 0.075, 0.09, 0x43515a, side * 4, 5.97, z);
+            part(world, 0.75, 0.13, 0.35, 0x36434b, side * 3.35, 5.9, z);
+          } else {
+            const trunk = mesh(
+              new T.CylinderGeometry(0.13, 0.21, 4.4, 9),
+              0x604c3e,
+            );
+            trunk.position.set(side * 5.45, 2.2, z);
+            world.add(trunk);
+            for (let j = 0; j < 9; j++) {
+              const crown = mesh(
+                new T.DodecahedronGeometry(1.38 + (j % 3) * 0.15, 3),
+                [0x4c732e, 0x385b2d, 0x678441][j % 3],
+              );
+              crown.position.set(
+                side * 5.45 + Math.sin(j * 2.4) * 1.25,
+                4.5 + j * 0.28,
+                z + Math.cos(j * 2.4) * 1.35,
+              );
+              const pos = crown.geometry.attributes.position;
+              const shades = [];
+              for (let n = 0; n < pos.count; n++) {
+                const a = pos.getX(n),
+                  b = pos.getY(n),
+                  c = pos.getZ(n);
+                const k = 1 + 0.13 * Math.sin(16 * a + 7 * b + 23 * c);
+                pos.setXYZ(n, a * k, b * k, c * k);
+                const shade = 0.86 + 0.28 * Math.sin(a * 32 - b * 19 + c * 7);
+                shades.push(shade, shade, shade);
+              }
+              crown.geometry.setAttribute(
+                "color",
+                new T.Float32BufferAttribute(shades, 3),
+              );
+              crown.material.vertexColors = true;
+              crown.material.flatShading = true;
+              world.add(crown);
+            }
+          }
+          const x = side * 7.92;
+          part(world, 0.18, 2.9, 1.65, 0x35474a, x, 1.63, z);
+          part(world, 0.32, 0.16, 2, 0xe4d6bc, x, 3.13, z);
+          for (let floor = 1; floor < 4; floor++) {
+            const h = floor * 3.2;
+            part(world, 1.28, 0.17, 3.6, 0xcac0af, side * 7.38, h, z);
+            part(world, 0.055, 0.06, 3.55, 0x434a4b, side * 6.79, h + 1, z);
+            for (let k = -5; k <= 5; k++)
+              part(
+                world,
+                0.035,
+                1,
+                0.04,
+                0x434a4b,
+                side * 6.79,
+                h + 0.5,
+                z + k * 0.34,
+              );
+          }
+        }
+      }
+      for (let z = 2; z < 80; z += 6)
+        part(world, 0.1, 0.012, 2.7, 0xf2eee2, 0, 0.165, z);
+      for (let i = 0; i < 12; i++)
+        world.add(
+          box(
+            10,
+            10 + (i % 4) * 3,
+            9,
+            0x9aaca9,
+            (i - 6) * 11,
+            -24 - (i % 3) * 6,
+          ),
+        );
+      world.traverse((m) => {
+        if (m.isMesh && m !== ground) {
+          m.castShadow = true;
+          m.receiveShadow = true;
+        }
+      });
+      refreshLight();
+    }
+    function mesh(g, c) {
+      return new T.Mesh(
+        g,
+        new T.MeshStandardMaterial({ color: c, side: T.DoubleSide }),
+      );
+    }
+    function box(w, h, d, c, x, z) {
+      let m = mesh(new T.BoxGeometry(w, h, d), c);
+      m.position.set(x, h / 2, z);
+      return m;
+    }
+    function clear(group) {
+      for (const m of [...group.children]) {
+        group.remove(m);
+        m.traverse((n) => {
+          n.geometry?.dispose();
+          if (
+            n.material?.map &&
+            !walls.includes(n.material.map) &&
+            n.material.map !== asphalt
+          )
+            n.material.map.dispose();
+          n.material?.dispose();
+        });
+        dirty = true;
+      }
+    }
+    function xy(lat, lon) {
+      return [
+        (lon - selected.lon) *
+          111320 *
+          Math.cos((selected.lat * Math.PI) / 180),
+        -(lat - selected.lat) * 111320,
+      ];
+    }
+    function rebuild() {
+      clear(world);
+      ground = mesh(new T.PlaneGeometry(500, 500), 0x829176);
+      ground.rotation.x = -Math.PI / 2;
+      ground.position.y = -0.12;
+      world.add(ground);
+      for (const e of geo) {
+        if (!e.geometry?.length) continue;
+        let p = e.geometry.map((v) => xy(v.lat, v.lon));
+        if (e.tags?.building && p.length > 3) {
+          let shape = new T.Shape();
+          p.forEach(([x, z], i) =>
+            i ? shape.lineTo(x, -z) : shape.moveTo(x, -z),
+          );
+          shape.closePath();
+          let h =
+            parseFloat(e.tags.height) ||
+            parseFloat(e.tags["building:levels"]) * 3 ||
+            10;
+          let m = mesh(
+            new T.ExtrudeGeometry(shape, {
+              depth: Math.min(70, Math.max(3, h)),
+              bevelEnabled: false,
+            }),
+            0xb4a38e,
+          );
+          m.rotation.x = -Math.PI / 2;
+          facade(m);
+          world.add(m);
+        } else if (e.tags?.highway) {
+          for (let i = 1; i < p.length; i++) {
+            let [x, z] = p[i - 1],
+              [a, b] = p[i],
+              d = Math.hypot(a - x, b - z);
+            if (d < 0.1) continue;
+            let w = e.tags.highway === "footway" ? 2 : 7;
+            let m = box(w, 0.08, d + 0.1, 0x55585a, (a + x) / 2, (b + z) / 2);
+            m.rotation.y = Math.atan2(a - x, b - z);
+            roadSurface(m, w, d);
+            world.add(m);
+          }
+        }
+      }
+    }
+    rebuild();
+    $("file").onchange = () => {
+      let f = $("file").files[0];
+      if (!f) return;
+      if (fileURL) URL.revokeObjectURL(fileURL);
+      fileURL = URL.createObjectURL(f);
+      $("photo").src = fileURL;
+    };
+    $("ocr").onclick = async () => {
+      let f = $("file").files[0];
+      if (!f) return status("Foto wählen");
+      if (!confirm("Anonymisiertes Bild an OpenAI senden?")) return;
+      try {
+        status("OpenAI interpretiert die Skizze…");
+        let image = await new Promise((ok, no) => {
+          let r = new FileReader();
+          r.onload = () => ok(r.result);
+          r.onerror = no;
+          r.readAsDataURL(f);
+        });
+        let res = await fetch("./api/vision", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ image, mode: "sketch" }),
+          signal: AbortSignal.timeout(90000),
+        });
+        if (!res.ok)
+          throw Error("Vision-Backend nicht erreichbar: " + res.status);
+        let j = await res.json();
+        $("raw").value = JSON.stringify(j, null, 2);
+        $("address").value = j.street || "";
+        status("KI-Ergebnis prüfen und Stadtplan suchen.");
+      } catch (e) {
+        status(e.message);
+      }
+    };
+    $("find").onclick = async () => {
+      let q = $("address").value.trim();
+      if (!q) return status("Adresse eingeben");
+      try {
+        status("Suche…");
+        let r = await fetch(
+          "https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&q=" +
+            encodeURIComponent(q),
+        );
+        if (!r.ok) throw Error(r.status);
+        let a = await r.json();
+        $("results").replaceChildren();
+        for (const e of a) {
+          let b = document.createElement("button");
+          b.textContent = e.display_name;
+          b.onclick = () => load(e);
+          $("results").append(b);
+        }
+        status(a.length ? "Treffer bestätigen" : "Keine Treffer");
+      } catch (e) {
+        status("Kartensuche fehlgeschlagen: " + e.message);
+      }
+    };
+    async function load(e) {
+      localMode = false;
+      $("sceneInfo").textContent = e.display_name;
+      focus.set(0, 0, 0);
+      camera.position.set(65, 75, 65);
+      camera.lookAt(focus);
+      selected = { lat: +e.lat, lon: +e.lon, name: e.display_name };
+      map.setView([selected.lat, selected.lon], 18);
+      layer.clearLayers();
+      L.marker([selected.lat, selected.lon]).addTo(layer);
+      geo = [];
+      clear(objects);
+      placed = [];
+      rebuild();
+      try {
+        status("Lade Straßen und Gebäude…");
+        let query =
+          "[out:json][timeout:25];(way(around:130," +
+          selected.lat +
+          "," +
+          selected.lon +
+          ")[highway];way(around:130," +
+          selected.lat +
+          "," +
+          selected.lon +
+          ")[building];);out geom;";
+        let r = await fetch("https://overpass-api.de/api/interpreter", {
+          method: "POST",
+          body: new URLSearchParams({ data: query }),
+        });
+        if (!r.ok) throw Error(r.status);
+        geo = (await r.json()).elements || [];
+        for (const e of geo) {
+          let p = e.geometry?.map((v) => [v.lat, v.lon]);
+          if (!p) continue;
+          if (e.tags.building)
+            L.polygon(p, { color: "#886b50", weight: 1 }).addTo(layer);
+          else L.polyline(p, { color: "#456fa5", weight: 3 }).addTo(layer);
+        }
+        rebuild();
+        alignRoad(
+          geo
+            .filter(
+              (e) =>
+                e.tags?.highway &&
+                !["footway", "path", "cycleway", "steps"].includes(
+                  e.tags.highway,
+                ) &&
+                e.geometry,
+            )
+            .map((e) => e.geometry.map((v) => xy(v.lat, v.lon))),
+        );
+        status(geo.length + " Kartenelemente geladen. Modell bereit.");
+      } catch (e) {
+        status("Geometrie nicht verfügbar: " + e.message);
+      }
+    }
+    const catalog = window.BABLOC_CATALOG || {};
+    const categories = [
+      ["PKW", "Bestandsfahrzeuge"],
+      ["Produktion", "Production Trailer"],
+      ["Garderobe", "Production Trailer"],
+      ["Maschinen", "Generatoren"],
+      ["Schilder", "Verkehrszeichen"],
+      ["Baken", "Infrastruktur"],
+    ];
+    let fleet = [];
+    const dock = $("fleet");
+    dock.innerHTML =
+      '<div id="tabs"></div><div id="rail"><button id="prev" aria-label="Zurück">‹</button><div id="cards"></div><button id="next" aria-label="Weiter">›</button></div><div id="picked"></div>';
+    function drawCategory(i) {
+      const [label, cat] = categories[i];
+      const all = Object.entries(catalog).filter(
+        ([id, o]) =>
+          o.category === cat || (i === 0 && o.category === "Firmenfahrzeuge"),
+      );
+      fleet = all.map(([id, o]) => [
+        o.name,
+        Number(o.dims?.[1]) || 2,
+        Number(o.dims?.[2]) || 2,
+        Number(o.dims?.[0]) || 4,
+        parseInt((o.color || "#8a9ba8").replace("#", ""), 16) || 0x8a9ba8,
+        id,
+      ]);
+      if (!fleet.length) fleet = [[label, 2, 2, 4, 0x8a9ba8, "generic"]];
+      choice = 0;
+      $("cards").replaceChildren();
+      $("tabs")
+        .querySelectorAll("button")
+        .forEach((b, j) => b.classList.toggle("active", i === j));
+      fleet.forEach((f, j) => {
+        let b = document.createElement("button");
+        let pic = document.createElement("canvas");
+        pic.width = 130;
+        pic.height = 76;
+        let ctx = pic.getContext("2d");
+        ctx.fillStyle = "#13222b";
+        ctx.fillRect(0, 0, 130, 76);
+        ctx.fillStyle = "#0005";
+        ctx.beginPath();
+        ctx.ellipse(65, 62, 49, 9, 0, 0, Math.PI * 2);
+        ctx.fill();
+        let col = "#" + f[4].toString(16).padStart(6, "0");
+        if (i === 4 || i === 5) {
+          ctx.fillStyle = "#a5adb0";
+          ctx.fillRect(62, 23, 5, 39);
+          ctx.fillStyle = i === 4 ? "#d83c40" : "#ef8733";
+          ctx.fillRect(48, 9, 34, 32);
+          ctx.fillStyle = "#fff";
+          ctx.fillRect(51, 22, 28, 5);
+        } else {
+          ctx.fillStyle = col;
+          ctx.fillRect(21, 24, 88, 30);
+          ctx.fillStyle = "#c2d4d8";
+          ctx.fillRect(26, 18, 65, 13);
+          ctx.fillStyle = "#263c48";
+          ctx.fillRect(77, 26, 22, 12);
+          ctx.fillStyle = "#14191b";
+          for (let x of [38, 91]) {
+            ctx.beginPath();
+            ctx.arc(x, 56, 9, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = "#86939a";
+            ctx.beginPath();
+            ctx.arc(x, 56, 4, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = "#14191b";
+          }
+        }
+        let t = document.createElement("strong");
+        t.textContent = f[0];
+        b.append(pic, t);
+        b.onclick = () => selectCard(j, true);
+        $("cards").append(b);
+      });
+      $("cards").scrollLeft = 0;
+      selectCard(0, false);
+    }
+    function selectCard(j, scroll) {
+      choice = j;
+      $("cards")
+        .querySelectorAll("button")
+        .forEach((b, k) => b.classList.toggle("active", j === k));
+      $("picked").textContent =
+        fleet[j][0] + " · „Platzieren“ aktivieren und auf den Boden tippen";
+      if (scroll)
+        $("cards").children[j].scrollIntoView({
+          behavior: "smooth",
+          block: "nearest",
+          inline: "center",
+        });
+    }
+    categories.forEach(([label], i) => {
+      let b = document.createElement("button");
+      b.textContent = label;
+      b.onclick = () => drawCategory(i);
+      $("tabs").append(b);
+    });
+    $("prev").onclick = () =>
+      selectCard((choice + fleet.length - 1) % fleet.length, true);
+    $("next").onclick = () => selectCard((choice + 1) % fleet.length, true);
+    drawCategory(0);
+    function drop(e) {
+      if (!selected && !localMode)
+        return status("Erst Straße bestätigen oder Szene laden");
+      let r = renderer.domElement.getBoundingClientRect(),
+        ray = new T.Raycaster();
+      ray.setFromCamera(
+        new T.Vector2(
+          ((e.clientX - r.left) / r.width) * 2 - 1,
+          (-(e.clientY - r.top) / r.height) * 2 + 1,
+        ),
+        camera,
+      );
+      let p = new T.Vector3();
+      if (!ray.ray.intersectPlane(new T.Plane(new T.Vector3(0, 1, 0), 0), p))
+        return;
+      let [name, w, h, d, c] = fleet[choice];
+      if (p.distanceTo(camera.position) > 450) return;
+      if ($("tabs").firstChild.classList.contains("active")) {
+        car(
+          {
+            x: p.x,
+            z: p.z,
+            width: w,
+            length: d,
+            brand: name,
+            catalogId: fleet[choice][5],
+            plate: "",
+            side: "B",
+          },
+          placed.length,
+        );
+        refreshLight();
+        return;
+      }
+      let model = box(w, h, d, c, p.x, p.z);
+      model.castShadow = true;
+      objects.add(model);
+      refreshLight();
+      placed.push({ name, catalogId: fleet[choice][5], x: p.x, z: p.z });
+    }
+    $("reset").onclick = () => {
+      clear(objects);
+      placed = [];
+      refreshLight();
+    };
+    $("export").onclick = () => {
+      let a = document.createElement("a"),
+        u = URL.createObjectURL(
+          new Blob(
+            [
+              JSON.stringify(
+                { selected, geo, placed, ocr: $("raw").value },
+                null,
+                2,
+              ),
+            ],
+            { type: "application/json" },
+          ),
+        );
+      a.href = u;
+      a.download = "streetbuilder.json";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(u), 2000);
+    };
+    function part(group, w, h, d, c, x, y, z) {
+      let m = mesh(new T.BoxGeometry(w, h, d), c);
+      m.position.set(x, y, z);
+      group.add(m);
+      return m;
+    }
+    function car(v, i) {
+      let g = new T.Group(),
+        w = Number(v.width) || 1.8,
+        l = Number(v.length) || 4.5;
+      let palette = [
+          0x334c65, 0xb7bdc2, 0x646a71, 0xe5e4d8, 0x8c3938, 0x38423e,
+        ],
+        c = palette[i % palette.length];
+      function shell(rows, color) {
+        const verts = [],
+          indices = [];
+        rows.forEach(([height, width, front, rear], k) => {
+          const a = (width * w) / 2,
+            b = front * l,
+            r = rear * l;
+          for (const [x, z] of [
+            [-a * 0.83, b],
+            [a * 0.83, b],
+            [a, b - 0.14],
+            [a, r + 0.14],
+            [a * 0.83, r],
+            [-a * 0.83, r],
+            [-a, r + 0.14],
+            [-a, b - 0.14],
+          ])
+            verts.push(x, height, z);
+          if (k)
+            for (let j = 0; j < 8; j++) {
+              const u = (k - 1) * 8 + j,
+                v = (k - 1) * 8 + ((j + 1) % 8);
+              indices.push(u, v, u + 8, v, v + 8, u + 8);
+            }
+        });
+        let t = (rows.length - 1) * 8;
+        for (let i = 1; i < 7; i++) indices.push(t, t + i, t + i + 1);
+        const geom = new T.BufferGeometry();
+        geom.setAttribute("position", new T.Float32BufferAttribute(verts, 3));
+        geom.setIndex(indices);
+        geom.computeVertexNormals();
+        const m = mesh(geom, color);
+        if (color === 0x263e4d) {
+          m.material.onBeforeCompile = (shader) => {
+            shader.fragmentShader = shader.fragmentShader.replace(
+              "#include <opaque_fragment>",
+              `
+ vec3 reflection=reflect(-normalize(vViewPosition),normal);
+ float skyMix=smoothstep(-.4,.85,reflection.y);
+ outgoingLight=mix(vec3(.015,.028,.045),vec3(.29,.48,.64),skyMix)*.67;
+ #include <opaque_fragment>`,
+            );
+          };
+        }
+        m.material.roughness = 0.29;
+        m.material.metalness = 0.22;
+        g.add(m);
+      }
+      shell(
+        [
+          [0.21, 0.94, 0.48, -0.48],
+          [0.42, 1, 0.5, -0.5],
+          [0.74, 1, 0.49, -0.49],
+          [0.91, 0.94, 0.41, -0.43],
+        ],
+        c,
+      );
+      shell(
+        [
+          [0.89, 0.94, 0.32, -0.38],
+          [1.37, 0.78, 0.14, -0.27],
+        ],
+        0x263e4d,
+      );
+      shell(
+        [
+          [1.36, 0.79, 0.15, -0.28],
+          [1.43, 0.73, 0.11, -0.25],
+        ],
+        c,
+      );
+      for (let side of [-1, 1]) {
+        part(
+          g,
+          0.035,
+          0.49,
+          0.09,
+          0x151b21,
+          side * w * 0.433,
+          1.12,
+          -0.17,
+        ).rotation.z = side * 0.29;
+        part(g, 0.19, 0.12, 0.19, c, side * w * 0.52, 1.02, l * 0.22);
+        part(g, 0.04, 0.04, 0.2, 0xb6b8bd, side * w * 0.499, 0.77, -0.08);
+      }
+      part(g, w * 0.5, 0.23, 0.06, 0x15191d, 0, 0.53, l * 0.493);
+      for (let x of [-w * 0.49, w * 0.49])
+        for (let z of [-l * 0.31, l * 0.31]) {
+          let wheel = mesh(
+            new T.CylinderGeometry(0.32, 0.32, 0.19, 12),
+            0x202226,
+          );
+          wheel.rotation.z = Math.PI / 2;
+          wheel.position.set(x, 0.32, z);
+          g.add(wheel);
+          const hub = mesh(
+            new T.CylinderGeometry(0.204, 0.204, 0.2, 16),
+            0xaeb4b6,
+          );
+          hub.rotation.z = Math.PI / 2;
+          hub.position.copy(wheel.position);
+          g.add(hub);
+          const rimX = Math.sign(x) * (Math.abs(x) + 0.103);
+          const disc = mesh(
+            new T.CylinderGeometry(0.166, 0.166, 0.012, 20),
+            0x23252a,
+          );
+          disc.rotation.z = Math.PI / 2;
+          disc.position.set(rimX, 0.32, z);
+          g.add(disc);
+          for (let n = 0; n < 5; n++)
+            part(
+              g,
+              0.02,
+              0.031,
+              0.335,
+              0xc6c9ca,
+              rimX + Math.sign(x) * 0.01,
+              0.32,
+              z,
+            ).rotation.x = (n * Math.PI) / 5;
+        }
+      for (let x of [-w * 0.32, w * 0.32]) {
+        part(g, 0.36, 0.15, 0.06, 0xffedb5, x, 0.69, l * 0.5);
+        part(g, 0.34, 0.15, 0.06, 0xc62d26, x, 0.69, -l * 0.5);
+      }
+      let cv = document.createElement("canvas");
+      cv.width = 256;
+      cv.height = 64;
+      let ctx = cv.getContext("2d");
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, 256, 64);
+      ctx.fillStyle = "#16438b";
+      ctx.fillRect(0, 0, 23, 64);
+      ctx.fillStyle = "#111";
+      ctx.font = "bold 30px sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(String(v.plate || "DEMO").slice(0, 18), 138, 42, 225);
+      let tex = new T.CanvasTexture(cv),
+        p = new T.Mesh(
+          new T.PlaneGeometry(0.72, 0.18),
+          new T.MeshBasicMaterial({ map: tex }),
+        );
+      p.position.set(0, 0.63, l * 0.5 + 0.04);
+      g.add(p);
+      part(g, w * 0.88, 0.09, 0.07, 0x1e2224, 0, 0.32, -l * 0.495);
+      part(g, w * 0.83, 0.024, 0.04, 0xb6b8bf, 0, 0.46, -l * 0.503);
+      part(g, 0.28, 0.05, 0.06, 0x242729, -w * 0.31, 0.22, -l * 0.499);
+      for (let side of [-1, 1])
+        part(
+          g,
+          0.23,
+          0.045,
+          0.02,
+          0xffccb9,
+          side * w * 0.32,
+          0.685,
+          -l * 0.511,
+        );
+      tex.colorSpace = T.SRGBColorSpace;
+      const rear = p.clone();
+      rear.rotation.y = Math.PI;
+      rear.position.z = -p.position.z;
+      g.add(rear);
+      g.traverse((n) => {
+        if (n.isMesh) n.castShadow = true;
+      });
+      g.position.set(Number(v.x), 0.16, Number(v.z));
+      g.rotation.y = v.side === "A" ? Math.PI : 0;
+      g.userData = { brand: v.brand, plate: v.plate };
+      objects.add(g);
+      placed.push({ ...v, name: v.brand || "PKW", type: "car" });
+    }
+    function lineRoad(p, q, w) {
+      let dx = q[0] - p[0],
+        dz = q[1] - p[1],
+        d = Math.hypot(dx, dz);
+      if (!d) return;
+      for (let [width, h, col] of [
+        [w + 4, 0.12, 0xa9a7a0],
+        [w, 0.16, 0x45494c],
+      ]) {
+        let m = box(
+          width,
+          h,
+          d + 0.12,
+          col,
+          (p[0] + q[0]) / 2,
+          (p[1] + q[1]) / 2,
+        );
+        m.rotation.y = Math.atan2(dx, dz);
+        if (width === w) roadSurface(m, w, d);
+        world.add(m);
+      }
+    }
+    function applyScene(j) {
+      if (
+        !Array.isArray(j.vehicles) ||
+        !j.vehicles.every((v) => Number.isFinite(v.x) && Number.isFinite(v.z))
+      )
+        throw Error("Szenenformat: vehicles mit x/z erforderlich");
+      if (j.vehicles.length > 500) throw Error("Maximal 500 Fahrzeuge");
+      localMode = true;
+      selected = null;
+      geo = [];
+      clear(objects);
+      placed = [];
+      rebuild();
+      for (let r of j.roads || []) {
+        if (!Array.isArray(r.centerline)) continue;
+        for (let i = 1; i < r.centerline.length; i++)
+          lineRoad(r.centerline[i - 1], r.centerline[i], Number(r.width) || 8);
+      }
+      for (let b of j.buildingMasses || []) {
+        let p = b.footprint;
+        if (!Array.isArray(p) || p.length < 3) continue;
+        let sh = new T.Shape();
+        p.forEach(([x, z], i) => (i ? sh.lineTo(x, -z) : sh.moveTo(x, -z)));
+        sh.closePath();
+        let m = mesh(
+          new T.ExtrudeGeometry(sh, {
+            depth: Number(b.height) || 10,
+            bevelEnabled: false,
+          }),
+          0xb7a58d,
+        );
+        m.rotation.x = -Math.PI / 2;
+        facade(m);
+        world.add(m);
+      }
+      j.vehicles.forEach(car);
+      if (j.vehicles.length) {
+        let z = j.vehicles.reduce((a, v) => a + v.z, 0) / j.vehicles.length;
+        focus.set(0, 0, z);
+        camera.position.copy(focus).add(new T.Vector3(36, 52, 48));
+        camera.lookAt(focus);
+      }
+      alignRoad(
+        (j.roads || [])
+          .filter((r) => Array.isArray(r.centerline))
+          .map((r) => r.centerline),
+      );
+      if (!j.roads?.length && j.vehicles.length) {
+        const a = j.vehicles[0];
+        alignRoad([
+          [
+            [a.x, a.z - 15],
+            [a.x, a.z + 15],
+          ],
+        ]);
+      }
+      $("sceneInfo").textContent =
+        j.vehicles.length +
+        " Fahrzeuge · lokale Skizzenkoordinaten, keine GPS-Zuordnung";
+      if (j.address) $("address").value = j.address;
+      else $("address").value = "";
+      status("Szene geladen");
+    }
+    $("sceneFile").onchange = async (e) => {
+      try {
+        applyScene(JSON.parse(await e.target.files[0].text()));
+      } catch (err) {
+        status(err.message);
+      }
+    };
+    $("demo").onclick = () => {
+      applyScene({
+        address: "Wildauer Straße, Berlin-Lichtenrade",
+        roads: [
+          {
+            width: 8,
+            centerline: [
+              [0, -12],
+              [0, 85],
+            ],
+          },
+          {
+            width: 8,
+            centerline: [
+              [0, 0],
+              [2, -2],
+              [8, -5],
+              [16, -6],
+              [28, -6],
+            ],
+          },
+        ],
+        buildingMasses: Array.from({ length: 16 }, (_, i) => {
+          const a = (i % 8) * 10 - 1,
+            b = i < 8 ? -18 : 8;
+          return {
+            footprint: [
+              [b, a],
+              [b + 10, a],
+              [b + 10, a + 10],
+              [b, a + 10],
+            ],
+            height: [13, 16, 14, 15, 12, 16, 13][i % 7],
+          };
+        }),
+        vehicles: [
+          ...["VW", "Mercedes", "Skoda"].map((brand, i) => ({
+            brand,
+            plate: "DEMO " + (i + 1),
+            side: "B",
+            x: 3,
+            z: 8.5 + i * 5.2,
+          })),
+          ...[
+            "Opel",
+            "Mercedes",
+            "Ford",
+            "Dacia",
+            "Citroën",
+            "Mercedes",
+            "Jeep",
+            "Mercedes",
+            "Renault",
+            "Renault",
+          ].map((brand, i) => ({
+            brand,
+            plate: "DEMO " + (i + 4),
+            side: "A",
+            x: -3,
+            z: 20.5 + i * 6,
+          })),
+        ],
+      });
+      boulevard();
+      $("sceneInfo").textContent =
+        "Wildauer Demo · 13 Autos · beispielhafte Bebauung";
+    };
+    $("demo").click();
+    renderer.setAnimationLoop(() => {
+      if (dirty) {
+        renderer.render(scene, camera);
+        dirty = false;
+      }
+    });
+    fit();
+  </script>
+</html>
