@@ -336,7 +336,7 @@
     }
   </style>
   <header>
-    BAblocOS / StreetBuilder 0.7 <a href="./index.html">Firmenzentrale</a>
+    BAblocOS / StreetBuilder 0.8 <a href="./index.html">Firmenzentrale</a>
   </header>
   <main>
     <section>
@@ -393,7 +393,7 @@
       </div>
       <div id="fleet"></div>
       <button id="reset">Platzierungen löschen</button
-      ><button id="export">Szenen-JSON exportieren</button>
+      ><button id="export">Szenen-JSON exportieren</button> <button id="xlsx" style="background:#187343;font-weight:bold">Excel-Straßenplan (.xlsx)</button><p id="xlsxStatus" role="status"></p>
       <p>
         <small
           >OpenStreetMap-Geometrie; Gebäudehöhen bei fehlenden Angaben
@@ -404,12 +404,12 @@
     </section>
   </main>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <script src="./catalog.js"></script>
+  <script src="./catalog.js"></script><script src="./street-xlsx.js"></script>
   <script type="module">
     import * as T from "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js";
     const $ = (id) => document.getElementById(id),
       status = (s) => ($("status").textContent = s);
-    let selected = null,
+    let exportSource = {}, selected = null,
       geo = [],
       placed = [],
       fileURL,
@@ -1831,7 +1831,7 @@
     }
     $("sceneFile").onchange = async (e) => {
       try {
-        applyScene(JSON.parse(await e.target.files[0].text()));
+        const j=JSON.parse(await e.target.files[0].text()); applyScene(j); exportSource=j;
       } catch (err) {
         status(err.message);
       }
@@ -1890,8 +1890,7 @@
         " Längsparker · modellierter Straßenbogen, Maße geschätzt";
       bendView();
     }
-    $("demo").onclick = () =>
-      wildauerScene(
+    $("demo").onclick = () => { exportSource={}; return wildauerScene(
         [
           "VW",
           "Mercedes",
@@ -1912,7 +1911,8 @@
           plate: "DEMO " + (i + 1),
         })),
         "Wildauer Straße, Berlin-Lichtenrade",
-      );
+      ); };
+    $("xlsx").onclick=async()=>{const b=$("xlsx");b.disabled=true;try{$("xlsxStatus").textContent="Excel wird erstellt …";await window.exportStreetXlsx({source:exportSource,address:$("address").value,placed});$("xlsxStatus").textContent="XLSX erstellt."}catch(e){$("xlsxStatus").textContent="Excel-Export: "+e.message}finally{b.disabled=false}};
     fit();
     $("demo").click();
     renderer.setAnimationLoop(() => {
