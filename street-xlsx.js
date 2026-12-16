@@ -1,0 +1,24 @@
+window.exportStreetXlsx=async function(data){
+ if(!window.ExcelJS)await new Promise((ok,no)=>{let s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js';s.onload=ok;s.onerror=()=>no(Error('Excel-Bibliothek nicht erreichbar'));document.head.append(s)});
+ const wb=new ExcelJS.Workbook(),ws=wb.addWorksheet('Straßenplan',{pageSetup:{paperSize:9,orientation:'landscape',fitToPage:true,fitToWidth:1,fitToHeight:1,margins:{left:.25,right:.25,top:.3,bottom:.3,header:.1,footer:.1}}});
+ ws.views=[{showGridLines:false}];ws.columns=[8,13,16,5,5,5,5,16,13,8].map(width=>({width}));
+ const fill=(c,color)=>c.fill={type:'pattern',pattern:'solid',fgColor:{argb:color}};
+ const border={style:'thin',color:{argb:'FF62717E'}};
+ function cell(r,c,v,bg='FFFFFFFF',fg='FF172A3C',bold=false){let x=ws.getCell(r,c);x.value=v??'';fill(x,bg);x.font={name:'Arial',size:10,color:{argb:fg},bold};x.alignment={horizontal:'center',vertical:'middle',wrapText:true};x.border={top:border,bottom:border,left:border,right:border};return x}
+ function merged(r,c1,c2,v,bg,fg,bold){ws.mergeCells(r,c1,r,c2);return cell(r,c1,v,bg,fg,bold)}
+ const source=data.source||{},address=data.address||source.street||source.address||'Straße nicht angegeben';
+ merged(1,1,10,'HALTVERBOTSPROTOKOLL · '+address,'FF263746','FFFFFFFF',true);ws.getRow(1).height=28;
+ merged(2,1,5,'Projekt: '+(source.project||'________'),'FFF0F4F7','FF172A3C',true);merged(2,6,10,'Erfassung: '+(source.date||'________'),'FFF0F4F7','FF172A3C',true);
+ merged(3,1,5,'Menge / Art: '+(source.qty||'________'),'FFF0F4F7','FF172A3C');merged(3,6,10,'Gültigkeit: '+(source.validity||'________'),'FFF0F4F7','FF172A3C');
+ merged(4,1,3,'Straßenseite A','FFD8E5EF','FF172A3C',true);merged(4,4,7,address,'FF555C63','FFFFFFFF',true);merged(4,8,10,'Straßenseite B','FFD8E5EF','FF172A3C',true);
+ let items=(source.entries||[]).map(e=>({...e}));let used=new Set();
+ for(const p of data.placed||[]){let match=items.find((e,i)=>!used.has(i)&&e.kind==='Kennzeichen'&&((p.sourceId&&e.id===p.sourceId)||(p.plate&&e.value===p.plate)));if(match){used.add(items.indexOf(match));match.value=p.plate??match.value;match.brand=p.brand??match.brand;match.side=p.side??match.side;match.sceneX=p.x;match.sceneZ=p.z}else items.push({kind:p.type==='car'?'Kennzeichen':'Objekt',value:p.plate||p.name||'',brand:p.brand||'',side:p.side||'',sceneX:p.x,sceneZ:p.z,verified:false})}
+ function order(e){return Number.isFinite(e.y)?e.y:Number.isFinite(e.sceneZ)?e.sceneZ/1000:999}
+ let A=items.filter(e=>e.side==='A').sort((a,b)=>order(a)-order(b)),B=items.filter(e=>e.side==='B').sort((a,b)=>order(a)-order(b));
+ function entry(r,e,left){let cols=left?[1,2,3]:[10,9,8];if(!e){for(let c of cols)cell(r,c,'×','FFF3F5F6','FF9AA4AB');return}if(e.kind==='Kennzeichen'){cell(r,cols[0],e.house||'','FFF0F4F7','FF184C92',true);cell(r,cols[1],e.brand||'PKW');cell(r,cols[2],'▌ '+(e.value||'offen'),'FFFFFFFF','FF164B91',true)}else{cell(r,cols[0],e.kind==='Hausnummer'?e.value:e.house||'','FFF0F4F7','FF184C92',true);cell(r,cols[1],e.kind);cell(r,cols[2],e.kind==='Hausnummer'?'':(e.value||'')+' '+(e.brand||''),e.uncertain?'FFFFE8B4':'FFFFFFFF')}}
+ let count=Math.max(A.length,B.length,1);for(let i=0;i<count;i++){let r=i+5;ws.getRow(r).height=25;entry(r,A[i],true);entry(r,B[i],false);for(let c=4;c<=7;c++){let x=cell(r,c,'','FF777D83');x.border={left:c===4?{style:'medium',color:{argb:'FF343A40'}}:undefined,right:c===7?{style:'medium',color:{argb:'FF343A40'}}:undefined}}}
+ merged(count+5,4,7,address,'FF555C63','FFFFFFFF',true);merged(count+6,1,10,'Entwurf · Skizzenangaben und Positionen prüfen; nicht als amtlich bestätigter Plan verwenden.','FFFFE8B4','FF664400');
+ ws.pageSetup.printArea='A1:J'+(count+6);
+ let reg=wb.addWorksheet('Register');reg.columns=[{header:'Typ',key:'kind',width:22},{header:'Wert / Kennzeichen',key:'value',width:28},{header:'Marke / Zusatz',key:'brand',width:23},{header:'Seite',key:'side',width:12},{header:'Hausnummer',key:'house',width:14},{header:'Geprüft',key:'verified',width:14},{header:'Skizze X',key:'x',width:13},{header:'Skizze Y',key:'y',width:13},{header:'Szene X (m)',key:'sceneX',width:16},{header:'Szene Z (m)',key:'sceneZ',width:16}];for(let e of items)reg.addRow({...e,verified:e.verified?'Ja':'Nein'});reg.getRow(1).font={bold:true,color:{argb:'FFFFFFFF'}};reg.getRow(1).fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF263746'}};reg.views=[{state:'frozen',ySplit:1}];reg.autoFilter='A1:J'+Math.max(1,items.length+1);
+ const bytes=await wb.xlsx.writeBuffer(),url=URL.createObjectURL(new Blob([bytes],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));let a=document.createElement('a');a.href=url;a.download='StreetBuilder_'+address.replace(/[^\p{L}\p{N}]+/gu,'_').slice(0,70)+'.xlsx';a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
+};
